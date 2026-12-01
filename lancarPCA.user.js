@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         Auto-Justificador SIGEDUCA (Consulta Automática + Memória + Limpeza)
+// @name         Auto-Justificador SIGEDUCA (Consulta Automática + Múltiplos Alunos)
 // @namespace    http://tampermonkey.net/
-// @version      3.1
-// @description  Consulta automática, agrupa dias, pula existentes, sobrevive aos reloads e limpa os dados ao finalizar.
+// @version      4.0
+// @description  Consulta automática, agrupa dias, pula existentes, aceita múltiplos alunos e sobrevive aos reloads.
 // @author       Lucas Monteiro
 // @match        http://sigeduca.seduc.mt.gov.br/ged/hwmgedatestado.aspx*
 // @icon         https://www.google.com/s2/favicons?sz=64&domain=gov.br
@@ -19,7 +19,7 @@
     // ==========================================
     // 1. ESTADO DA AUTOMAÇÃO (Memória do Navegador)
     // ==========================================
-    const ESTADO_ATUAL = sessionStorage.getItem('sglote_estado') || 'INATIVO'; // INATIVO, BUSCANDO, PROCESSANDO
+    const ESTADO_ATUAL = sessionStorage.getItem('sglote_estado') || 'INATIVO'; // INATIVO, INICIANDO_ALUNO, BUSCANDO, PROCESSANDO
 
     // ==========================================
     // 2. CONSTRUÇÃO DO PAINEL LATERAL
@@ -64,12 +64,12 @@
         <input type="text" id="ipt-ano" class="panel-input" value="${sessionStorage.getItem('sglote_ano') || '2026'}">
         <label style="font-size:11px;">Texto da Justificativa:</label>
         <textarea id="ipt-obs" class="panel-input" style="height: 60px;">${sessionStorage.getItem('sglote_obs') || 'Compensação de Ausencia via Recomposição da Aprendizagem, conforme Portaria n 299/2025/GS/SEDUC/MT.'}</textarea>
-        <label style="font-size:11px;">JSON de Faltas:</label>
-        <textarea id="ipt-json" class="panel-input" style="height: 120px; font-size:10px;" placeholder='Cole o JSON aqui'>${sessionStorage.getItem('sglote_json') || ''}</textarea>
+        <label style="font-size:11px;">JSON de Faltas (1 ou múltiplos alunos):</label>
+        <textarea id="ipt-json" class="panel-input" style="height: 120px; font-size:10px;" placeholder='Cole os dados aqui (pode ser 1 aluno ou vários separados por vírgula)'>${sessionStorage.getItem('sglote_json') || ''}</textarea>
 
         <div class="container-botoes-json">
             <button id="btn-iniciar" class="btn-acao">▶ Iniciar</button>
-            <button id="btn-limpar" class="btn-acao btn-limpar">🗑️ Limpar JSON</button>
+            <button id="btn-limpar" class="btn-acao btn-limpar">🗑️ Limpar Tudo</button>
         </div>
         <button id="btn-parar" class="btn-acao btn-parar" style="display:none;">⏹ Parar Execução</button>
 
@@ -110,8 +110,8 @@
             let dtFinSpan = document.getElementById("span_vGEDATEPERFIN_" + num);
             if (dtIniSpan && dtFinSpan) {
                 intervalos.push({
-                    ini: strParaData(dtIniSpan.innerText.trim() + "/2026"),
-                    fin: strParaData(dtFinSpan.innerText.trim() + "/2026")
+                    ini: strParaData(dtIniSpan.innerText.trim() + "/" + (sessionStorage.getItem('sglote_ano') || '2026')),
+                    fin: strParaData(dtFinSpan.innerText.trim() + "/" + (sessionStorage.getItem('sglote_ano') || '2026'))
                 });
             }
         }
@@ -126,6 +126,7 @@
     }
 
     function extrairEAgruparDatas(chavesFaltas, ano) {
+        if (!chavesFaltas || chavesFaltas.length === 0) return [];
         let datas = chavesFaltas.map(d => {
             let [dia, mes] = d.split('/');
             return new Date(ano, parseInt(mes) - 1, parseInt(dia));
@@ -133,7 +134,6 @@
 
         datas.sort((a, b) => a - b);
         let grupos = [];
-        if (datas.length === 0) return grupos;
 
         let grupoAtual = { ini: datas[0], fin: datas[0] };
         for (let i = 1; i < datas.length; i++) {
@@ -149,13 +149,40 @@
         return grupos.map(g => ({ ini: formatarData(g.ini), fin: formatarData(g.fin) }));
     }
 
+    function limparTudoState() {
+        document.getElementById('ipt-json').value = '';
+        sessionStorage.removeItem('sglote_json');
+        sessionStorage.removeItem('sglote_alunos');
+        sessionStorage.removeItem('sglote_aluno_idx');
+        sessionStorage.removeItem('sglote_fila');
+        sessionStorage.removeItem('sglote_indice');
+        sessionStorage.setItem('sglote_estado', 'INATIVO');
+    }
+
+    function proximoAluno() {
+        let alunos = JSON.parse(sessionStorage.getItem('sglote_alunos') || '[]');
+        let alunoIdx = parseInt(sessionStorage.getItem('sglote_aluno_idx') || '0') + 1;
+
+        if (alunoIdx >= alunos.length) {
+            statusDiv.innerHTML = `✅ Operação Concluída!<br>${alunos.length} alunos processados com sucesso.`;
+            statusDiv.style.color = "green";
+            limparTudoState();
+            btnParar.style.display = 'none';
+            btnIniciar.style.display = 'block';
+            btnLimpar.style.display = 'block';
+        } else {
+            sessionStorage.setItem('sglote_aluno_idx', alunoIdx.toString());
+            sessionStorage.setItem('sglote_estado', 'INICIANDO_ALUNO');
+            window.location.reload();
+        }
+    }
+
     // ==========================================
     // 4. LÓGICA DE CONTROLE (BOTÕES)
     // ==========================================
     btnLimpar.addEventListener('click', () => {
-        document.getElementById('ipt-json').value = '';
-        sessionStorage.removeItem('sglote_json');
-        statusDiv.innerHTML = "JSON apagado.";
+        limparTudoState();
+        statusDiv.innerHTML = "Memória apagada.";
         statusDiv.style.color = "#065195";
     });
 
@@ -167,44 +194,28 @@
     });
 
     btnIniciar.addEventListener('click', () => {
-        const jsonText = document.getElementById('ipt-json').value;
+        let jsonText = document.getElementById('ipt-json').value.trim();
         const ano = document.getElementById('ipt-ano').value;
         const obs = document.getElementById('ipt-obs').value;
 
+        // Auto-formata JSON (Se usuário colar {},{} transforma em [{},{}])
+        if (!jsonText.startsWith('[')) {
+            jsonText = '[' + jsonText + ']';
+        }
+        jsonText = jsonText.replace(/,\s*\]$/, ']'); // Remove vírgula sobrando no final
+
         try {
             const dados = JSON.parse(jsonText);
-            const codigo = dados.codigo;
-            if (!codigo) throw new Error("Código do aluno ausente no JSON.");
+            if (!Array.isArray(dados) || dados.length === 0) throw new Error("JSON inválido ou vazio.");
 
-            // Salva parâmetros base
-            sessionStorage.setItem('sglote_json', jsonText);
+            sessionStorage.setItem('sglote_json', document.getElementById('ipt-json').value); // Salva o texto original
             sessionStorage.setItem('sglote_ano', ano);
             sessionStorage.setItem('sglote_obs', obs);
-            sessionStorage.setItem('sglote_codigo', codigo);
+            sessionStorage.setItem('sglote_alunos', JSON.stringify(dados));
+            sessionStorage.setItem('sglote_aluno_idx', '0');
+            sessionStorage.setItem('sglote_estado', 'INICIANDO_ALUNO');
 
-            // Inicia o disparo da consulta
-            sessionStorage.setItem('sglote_estado', 'BUSCANDO');
-            statusDiv.innerHTML = "🔍 Consultando atestados do aluno...";
-            btnIniciar.disabled = true;
-            btnLimpar.disabled = true;
-
-            let inputAlunoTela = document.getElementById("vGEDALUCOD");
-            let btnConsultar = document.getElementsByName("BCONSULTAR")[0];
-
-            inputAlunoTela.value = codigo;
-            inputAlunoTela.focus(); inputAlunoTela.blur();
-            inputAlunoTela.dispatchEvent(new Event('change', { bubbles: true }));
-
-            if (btnConsultar) {
-                btnConsultar.click();
-                // Verifica após 4 segundos se a tabela carregou via AJAX (sem recarregar a página)
-                setTimeout(() => {
-                    if (sessionStorage.getItem('sglote_estado') === 'BUSCANDO') {
-                        avancarParaProcessamento();
-                    }
-                }, 4000);
-            }
-
+            window.location.reload();
         } catch (error) {
             alert("Erro ao ler JSON. Verifique a formatação.");
             console.error(error);
@@ -216,12 +227,14 @@
     // ==========================================
     function avancarParaProcessamento() {
         try {
-            const jsonText = sessionStorage.getItem('sglote_json');
+            const alunos = JSON.parse(sessionStorage.getItem('sglote_alunos'));
+            const alunoIdx = parseInt(sessionStorage.getItem('sglote_aluno_idx'));
+            const alunoAtual = alunos[alunoIdx];
             const ano = sessionStorage.getItem('sglote_ano');
-            const dados = JSON.parse(jsonText);
 
             let existentes = obterAtestadosExistentes();
-            let gruposRaw = extrairEAgruparDatas(Object.keys(dados.faltas), ano);
+            let chavesFaltas = alunoAtual.faltas ? Object.keys(alunoAtual.faltas) : [];
+            let gruposRaw = extrairEAgruparDatas(chavesFaltas, ano);
 
             let filaFinal = [];
             for (let g of gruposRaw) {
@@ -237,18 +250,16 @@
             }
 
             if (filaFinal.length === 0) {
-                alert("Todas as datas deste JSON já estão justificadas ou o JSON está sem faltas!");
-                sessionStorage.setItem('sglote_estado', 'INATIVO');
-                window.location.reload();
+                // Aluno não tem datas novas pra processar, pula pro próximo
+                proximoAluno();
                 return;
             }
 
-            // Define a fila e muda para PROCESSANDO
+            // Define a fila deste aluno e muda para PROCESSANDO
             sessionStorage.setItem('sglote_fila', JSON.stringify(filaFinal));
             sessionStorage.setItem('sglote_indice', '0');
             sessionStorage.setItem('sglote_estado', 'PROCESSANDO');
 
-            // Recarrega a página de propósito para iniciar o motor do iframe limpo
             window.location.reload();
 
         } catch (e) {
@@ -258,16 +269,44 @@
     }
 
     // ==========================================
-    // 6. MÁQUINA DE ESTADOS (Rodando no onload da página)
+    // 6. MÁQUINA DE ESTADOS (Rodando no onload)
     // ==========================================
-    if (ESTADO_ATUAL === 'BUSCANDO') {
+    if (ESTADO_ATUAL === 'INICIANDO_ALUNO') {
         painel.classList.add('aberto');
         btnIniciar.style.display = 'none';
         btnLimpar.style.display = 'none';
         btnParar.style.display = 'block';
-        statusDiv.innerHTML = "⏳ Lendo atestados existentes...";
 
-        // Se a página recarregou após clicar em "Consultar", a tabela já deve estar pronta.
+        const alunos = JSON.parse(sessionStorage.getItem('sglote_alunos'));
+        const alunoIdx = parseInt(sessionStorage.getItem('sglote_aluno_idx'));
+        const alunoAtual = alunos[alunoIdx];
+
+        sessionStorage.setItem('sglote_estado', 'BUSCANDO');
+        statusDiv.innerHTML = `🔍 Consultando aluno (${alunoIdx + 1}/${alunos.length}): <br>${alunoAtual.nome}`;
+
+        let inputAlunoTela = document.getElementById("vGEDALUCOD");
+        let btnConsultar = document.getElementsByName("BCONSULTAR")[0];
+
+        if (inputAlunoTela && btnConsultar) {
+            inputAlunoTela.value = alunoAtual.codigo;
+            inputAlunoTela.focus(); inputAlunoTela.blur();
+            inputAlunoTela.dispatchEvent(new Event('change', { bubbles: true }));
+
+            btnConsultar.click();
+            setTimeout(() => {
+                if (sessionStorage.getItem('sglote_estado') === 'BUSCANDO') {
+                    avancarParaProcessamento();
+                }
+            }, 4000);
+        }
+    }
+    else if (ESTADO_ATUAL === 'BUSCANDO') {
+        painel.classList.add('aberto');
+        btnIniciar.style.display = 'none';
+        btnLimpar.style.display = 'none';
+        btnParar.style.display = 'block';
+        statusDiv.innerHTML = "⏳ Lendo atestados existentes na tela...";
+
         setTimeout(avancarParaProcessamento, 1500);
     }
     else if (ESTADO_ATUAL === 'PROCESSANDO') {
@@ -279,38 +318,29 @@
 
         const FILA = JSON.parse(sessionStorage.getItem('sglote_fila') || '[]');
         const INDICE = parseInt(sessionStorage.getItem('sglote_indice') || '0');
-        const CODIGO = sessionStorage.getItem('sglote_codigo');
+        const ALUNOS = JSON.parse(sessionStorage.getItem('sglote_alunos') || '[]');
+        const ALUNO_IDX = parseInt(sessionStorage.getItem('sglote_aluno_idx') || '0');
         const OBS = sessionStorage.getItem('sglote_obs');
+        const alunoAtual = ALUNOS[ALUNO_IDX];
 
         if (INDICE >= FILA.length) {
-            // == ROTINA DE LIMPEZA AO FINALIZAR ==
-            statusDiv.innerHTML = `✅ Operação Concluída! <br>${FILA.length} blocos inseridos.`;
-            statusDiv.style.color = "green";
-
-            document.getElementById('ipt-json').value = ''; // Limpa a área de texto
-            sessionStorage.removeItem('sglote_json');       // Limpa o JSON da memória
-            sessionStorage.setItem('sglote_estado', 'INATIVO');
-
-            btnParar.style.display = 'none';
-            btnIniciar.style.display = 'block';
-            btnLimpar.style.display = 'block';
-
+            // Este aluno terminou, ir para o próximo
+            proximoAluno();
         } else {
             let tarefaAtual = FILA[INDICE];
             let msgBloco = tarefaAtual.ini === tarefaAtual.fin ? tarefaAtual.ini : `${tarefaAtual.ini} a ${tarefaAtual.fin}`;
-            statusDiv.innerHTML = `Processando: <b>${msgBloco}</b> <br>Bloco ${INDICE + 1} de ${FILA.length}...`;
+            statusDiv.innerHTML = `<b>Aluno ${ALUNO_IDX + 1} de ${ALUNOS.length}</b> <br> ${alunoAtual.nome.substring(0, 25)}... <br><br> Processando Bloco ${INDICE + 1}/${FILA.length}: <b>${msgBloco}</b>`;
 
             iframe.addEventListener('load', () => {
                 setTimeout(() => {
                     try {
                         const doc = iframe.contentWindow.document;
                         if (doc.getElementById("GEDALUCOD")) {
-
                             doc.getElementById("GEDATETIPO").value = "3";
                             doc.getElementById("GEDATETIPO").dispatchEvent(new Event('change', { bubbles: true }));
 
                             let iptCodigo = doc.getElementById("GEDALUCOD");
-                            iptCodigo.value = CODIGO;
+                            iptCodigo.value = alunoAtual.codigo;
                             iptCodigo.focus(); iptCodigo.blur();
                             iptCodigo.dispatchEvent(new Event('change', { bubbles: true }));
 
@@ -330,11 +360,9 @@
                                 if (btnConfirmar) {
                                     sessionStorage.setItem('sglote_indice', INDICE + 1);
                                     btnConfirmar.click();
-
-                                    // Aguarda o GeneXus salvar e re-dispara o loop forçando reload da página principal
                                     setTimeout(() => window.location.reload(), 5000);
                                 }
-                            }, 1500); // Delay do AJAX interno do GeneXus no iframe
+                            }, 1500);
                         }
                     } catch (e) { console.error("Erro no iframe:", e); }
                 }, 1000);
